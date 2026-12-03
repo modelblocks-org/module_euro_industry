@@ -32,7 +32,7 @@ pathvars:
       description: Directory of technology YAML files referenced by config.scenarios. Each file defines processes and production_routes.
     distribution_raster:
       default: "<resources>/user/{shapes}/distribution_raster.tif"
-      description: Optional distribution GeoTIFF with a defined CRS. The first band is summed within each region, like population, and normalized per country. Used when spatial_disaggregation.distribution_raster.enabled is true.
+      description: Optional distribution GeoTIFF with a defined CRS and a footprint covering all supplied regions.
   results:
     historical_production:
       default: "<results>/{shapes}/historical/production.parquet"

@@ -1,10 +1,12 @@
-"""Schemas for scenario YAML, technology YAML, user CSVs, and geographic shapes."""
+"""Schemas for scenario YAML, technology YAML, user CSVs, geographic shapes, and rasters."""
 
 from copy import deepcopy
 from typing import Annotated
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
+import rasterio
 from pandera import pandas as pa
 from pandera.typing.geopandas import GeoSeries
 from pandera.typing.pandas import Series
@@ -18,6 +20,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from rasterio.errors import RasterioIOError
 from shapely.geometry import MultiPolygon, Polygon
 
 HISTORICAL_TECH = "HISTORICAL"
@@ -360,3 +363,58 @@ class ShapesSchema(pa.DataFrameModel):
     def has_crs(cls, table):
         """Require a coordinate system so regions can be mapped correctly."""
         return table.crs is not None
+
+
+def validate_distribution_raster(path: str, regions: gpd.GeoDataFrame) -> None:
+    """Require coverage and finite, nonnegative first-band weights, except NoData."""
+    try:
+        source = rasterio.open(path)
+    except RasterioIOError as exc:
+        raise ValueError(f"Distribution raster {path}: cannot open raster.") from exc
+
+    with source:
+        if source.crs is None:
+            raise ValueError(f"Distribution raster {path}: a defined CRS is required.")
+        if source.count < 1:
+            raise ValueError(
+                f"Distribution raster {path}: at least one band is required."
+            )
+        projected = regions.to_crs(source.crs)
+        footprint = Polygon(
+            [
+                source.transform @ corner
+                for corner in (
+                    (0, 0),
+                    (source.width, 0),
+                    (source.width, source.height),
+                    (0, source.height),
+                )
+            ]
+        )
+        # Allow sub-pixel roundoff when boundary coordinates are reprojected.
+        pixel_size = max(
+            np.hypot(source.transform.a, source.transform.d),
+            np.hypot(source.transform.b, source.transform.e),
+        )
+        footprint = footprint.buffer(pixel_size * 1e-7)
+        uncovered = projected.loc[
+            ~projected.geometry.map(footprint.covers), "region"
+        ].tolist()
+        if uncovered:
+            raise ValueError(
+                f"Distribution raster {path}: footprint must fully cover all regions; "
+                f"incomplete coverage for {uncovered}."
+            )
+        # Read native blocks to avoid loading a potentially large raster at once.
+        for _, window in source.block_windows(1):
+            values = source.read(1, window=window, masked=True).compressed()
+            if np.iscomplexobj(values) or not np.isfinite(values).all():
+                raise ValueError(
+                    f"Distribution raster {path}: first-band values must be finite real numbers "
+                    "outside declared NoData cells."
+                )
+            if (values < 0).any():
+                raise ValueError(
+                    f"Distribution raster {path}: first-band values must be nonnegative "
+                    "outside declared NoData cells."
+                )

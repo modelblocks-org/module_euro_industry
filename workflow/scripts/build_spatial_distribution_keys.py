@@ -7,6 +7,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 import rioxarray
+from _schemas import validate_distribution_raster
 from gregor.aggregate import aggregate_raster_to_polygon
 
 
@@ -73,6 +74,7 @@ def normalized_region_key(
 
 def read_raster_weights(path: str, regions: gpd.GeoDataFrame) -> pd.DataFrame:
     """Sum first-band raster values with Gregor's pixel-centre assignment per region."""
+    validate_distribution_raster(path, regions)
     weights = []
     with rioxarray.open_rasterio(path, masked=True) as raster:
         projected = regions.to_crs(raster.rio.crs)
