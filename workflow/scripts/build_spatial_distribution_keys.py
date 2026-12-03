@@ -1,12 +1,18 @@
+"""Build regional allocation weights from industrial sites and fallback inputs."""
+
 import sys
 from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
 import pandas as pd
+import rioxarray
+from _schemas import validate_distribution_raster
+from gregor.aggregate import aggregate_raster_to_polygon
 
 
 def read_hotmaps(path: str) -> gpd.GeoDataFrame:
+    """Read industrial site locations and emissions weights."""
     df = pd.read_csv(path, sep=";", index_col=0, low_memory=False)
     required = {"geom", "Subsector"}
     missing = required - set(df.columns)
@@ -32,6 +38,7 @@ def read_hotmaps(path: str) -> gpd.GeoDataFrame:
 def assign_sites_to_regions(
     hotmaps: gpd.GeoDataFrame, regions: gpd.GeoDataFrame
 ) -> gpd.GeoDataFrame:
+    """Assign each industrial site to at most one geographic region."""
     joined = gpd.sjoin(
         hotmaps,
         regions[["region", "country", "geometry"]],
@@ -65,33 +72,33 @@ def normalized_region_key(
     return by_region.reindex(region_index, fill_value=0.0)
 
 
-def read_generic_key(
-    path: str,
-    region_column: str,
-    country_column: str,
-    weight_column: str,
-    source_name: str,
-) -> pd.DataFrame:
-    """Read a user-provided regional weighting table.
-
-    Expected columns are configured through region_column, country_column and
-    weight_column. The weights do not have to be normalized; normalization is
-    performed after restricting to regions in the supplied GeoParquet.
-    """
-    df = pd.read_csv(path, low_memory=False)
-
-    out = df[[region_column, country_column, weight_column]].copy()
-    out.columns = ["region", "country", "weight"]
-    out["region"] = out["region"].astype("string")
-    out["country"] = out["country"].astype("string").str.upper()
-    out["weight"] = pd.to_numeric(out["weight"], errors="coerce")
-    out["source_name"] = source_name
-    return out
+def read_raster_weights(path: str, regions: gpd.GeoDataFrame) -> pd.DataFrame:
+    """Sum first-band raster values with Gregor's pixel-centre assignment per region."""
+    validate_distribution_raster(path, regions)
+    weights = []
+    with rioxarray.open_rasterio(path, masked=True) as raster:
+        projected = regions.to_crs(raster.rio.crs)
+        for index in range(len(projected)):
+            region = projected.iloc[[index]]
+            window = (
+                raster.rio.clip_box(
+                    *region.total_bounds, allow_one_dimensional_raster=True
+                )
+                .isel(band=0)
+                .fillna(0)
+            )
+            weights.append(
+                aggregate_raster_to_polygon(window, region, stats="sum")["sum"]
+                .fillna(0)
+                .iloc[0]
+            )
+    return regions[["region", "country"]].assign(weight=weights)
 
 
 def generic_key_for_country(
     table: pd.DataFrame | None, country: str, region_index: pd.Index
 ) -> pd.Series | None:
+    """Normalize available weights within one country's selected regions."""
     if table is None:
         return None
 
@@ -118,7 +125,7 @@ def choose_fallback(
     region_index: pd.Index,
     country_sites: pd.DataFrame,
     population: pd.DataFrame | None,
-    user_key: pd.DataFrame | None,
+    distribution_raster: pd.DataFrame | None,
 ) -> tuple[pd.Series, str, int]:
     """Evaluate configured fallback options in order and return the first available key."""
     for option in fallback_options:
@@ -132,19 +139,10 @@ def choose_fallback(
             if key is not None:
                 return key, "population", 0
 
-        elif option == "user_key":
-            key = generic_key_for_country(user_key, country, region_index)
+        elif option == "distribution_raster":
+            key = generic_key_for_country(distribution_raster, country, region_index)
             if key is not None:
-                source = "user_key"
-                if user_key is not None and "source_name" in user_key.columns:
-                    vals = (
-                        user_key.loc[user_key["country"] == country, "source_name"]
-                        .dropna()
-                        .unique()
-                    )
-                    if len(vals):
-                        source = str(vals[0])
-                return key, source, 0
+                return key, "distribution_raster", 0
 
         elif option == "uniform":
             return (
@@ -165,8 +163,9 @@ def build_keys(
     categories: list[str],
     fallback_options: list[str],
     population: pd.DataFrame | None = None,
-    user_key: pd.DataFrame | None = None,
+    distribution_raster: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
+    """Construct normalized allocation keys for each country and category."""
     records: list[dict] = []
 
     for country in sorted(regions["country"].unique()):
@@ -189,7 +188,7 @@ def build_keys(
                     region_index=region_index,
                     country_sites=country_sites,
                     population=population,
-                    user_key=user_key,
+                    distribution_raster=distribution_raster,
                 )
 
             for region, value in key.items():
@@ -213,6 +212,7 @@ def build_keys(
 
 
 def main() -> None:
+    """Load spatial inputs and write regional distribution keys."""
     fallback_options = snakemake.params.fallback_options
     regions = gpd.read_parquet(snakemake.input.regions)
     hotmaps = read_hotmaps(snakemake.input.hotmaps)
@@ -220,22 +220,12 @@ def main() -> None:
 
     population = None
     if snakemake.input.get("population"):
-        population = read_generic_key(
-            snakemake.input.get("population"),
-            region_column=snakemake.params.population_region_column,
-            country_column=snakemake.params.population_country_column,
-            weight_column=snakemake.params.population_weight_column,
-            source_name=snakemake.params.population_source_name,
-        )
+        population = read_raster_weights(snakemake.input.population, regions)
 
-    user_key = None
-    if snakemake.input.get("user_key"):
-        user_key = read_generic_key(
-            snakemake.input.get("user_key"),
-            region_column=snakemake.params.user_key_region_column,
-            country_column=snakemake.params.user_key_country_column,
-            weight_column=snakemake.params.user_key_weight_column,
-            source_name=snakemake.params.user_key_source_name,
+    distribution_raster = None
+    if snakemake.input.get("distribution_raster"):
+        distribution_raster = read_raster_weights(
+            snakemake.input.distribution_raster, regions
         )
 
     categories = sorted(
@@ -257,7 +247,7 @@ def main() -> None:
         categories=categories,
         fallback_options=fallback_options,
         population=population,
-        user_key=user_key,
+        distribution_raster=distribution_raster,
     )
 
     Path(snakemake.output.distribution_keys).parent.mkdir(parents=True, exist_ok=True)
