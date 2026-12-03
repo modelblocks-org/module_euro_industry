@@ -30,12 +30,9 @@ pathvars:
     technology_inputs:
       default: "<resources>/user/technologies"
       description: Directory of technology YAML files referenced by config.scenarios. Each file defines processes and production_routes.
-    population:
-      default: "<resources>/user/{shapes}/population.csv"
-      description: Optional population weights. Used when spatial_disaggregation.population.enabled is true.
-    user_key:
-      default: "<resources>/user/{shapes}/user_key.csv"
-      description: Optional regional weights. Used when spatial_disaggregation.user_key.enabled is true.
+    distribution_raster:
+      default: "<resources>/user/{shapes}/distribution_raster.tif"
+      description: Optional distribution GeoTIFF with a defined CRS. The first band is summed within each region, like population, and normalized per country. Used when spatial_disaggregation.distribution_raster.enabled is true.
   results:
     historical_production:
       default: "<results>/{shapes}/historical/production.parquet"

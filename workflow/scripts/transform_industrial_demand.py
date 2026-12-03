@@ -18,14 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-
-HISTORICAL_TECH = "HISTORICAL"
-
-
-def load_yaml(path: str | Path) -> dict:
-    """Load a YAML configuration from disk."""
-    with open(path, encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+from _schemas import HISTORICAL_TECH, Scenario, Technologies, validate_shares
 
 
 def _interp(
@@ -42,16 +35,6 @@ def _interp(
             f"Year {year} outside interpolation range {xs.min()}-{xs.max()}."
         )
     return float(np.interp(year, xs, ys))
-
-
-def _validate_shares(shares: dict[str, float], label: str, tol: float = 1e-6) -> None:
-    if any(v < -tol for v in shares.values()):
-        raise ValueError(f"Negative share in {label}: {shares}")
-    total = sum(shares.values())
-    if not np.isclose(total, 1.0, atol=tol):
-        raise ValueError(
-            f"Shares in {label} sum to {total:.8f}, expected 1.0: {shares}"
-        )
 
 
 def historical_route_shares(
@@ -93,19 +76,21 @@ def route_share_curve(
     """
     scenario = scenario_route_shares.get(commodity)
 
+    if not historical_shares:
+        raise ValueError(
+            f"No historical route shares for {country}/{commodity}; an explicit BASE_ROUTE incumbent is required for fallback."
+        )
+    validate_shares(
+        historical_shares, f"Historical routes {country}/{commodity}", tol=1e-5
+    )
+    if scenario and (missing := historical_shares.keys() - scenario.keys()):
+        raise ValueError(
+            f"Historical routes missing from scenario for {country}/{commodity}: {sorted(missing)}."
+        )
+
     # No route transformation requested: preserve the historical route mix.
     if not scenario:
-        if not historical_shares:
-            raise ValueError(
-                f"Cannot preserve route mix for {country}/{commodity}: "
-                "no historical route shares are available."
-            )
         rows = []
-        _validate_shares(
-            historical_shares,
-            f"historical route shares {country}/{commodity}",
-            tol=1e-5,
-        )
         for year in years:
             for route, share in historical_shares.items():
                 rows.append(
@@ -123,34 +108,13 @@ def route_share_curve(
     # Route transformation requested: interpolate from the historical route mix
     # at the reference year to the user-supplied scenario anchors.
     all_routes = sorted(set(historical_shares) | set(scenario))
-    if not all_routes:
-        raise ValueError(f"No production routes available for {country}/{commodity}.")
-
-    anchor_years = sorted(
-        {int(y) for route in scenario.values() for y in (route or {})}
-    )
-    for anchor in anchor_years:
-        anchor_shares = {}
-        for route in all_routes:
-            anchors = scenario[route]
-            if str(anchor) in anchors:
-                anchor_shares[route] = float(anchors[str(anchor)])
-            elif anchor in anchors:
-                anchor_shares[route] = float(anchors[anchor])
-            else:
-                raise ValueError(
-                    f"Route '{route}' has no share for anchor year {anchor} in commodity {commodity}. "
-                    "All routes must be specified at every route-share anchor year."
-                )
-        _validate_shares(anchor_shares, f"{commodity}/{anchor}")
-
     rows = []
     for year in years:
         shares = {}
         for route in all_routes:
             ref = historical_shares.get(route, 0.0)
             shares[route] = _interp(int(year), reference_year, ref, scenario[route])
-        _validate_shares(shares, f"{country}/{commodity}/{year}", tol=1e-5)
+        validate_shares(shares, f"{country}/{commodity}/{year}", tol=1e-5)
         for route, share in shares.items():
             rows.append(
                 {
@@ -221,13 +185,6 @@ def build_route_production(
                 # and EAF) may exist and inventing a reference mix would be wrong.
                 if "BASE_ROUTE" in commodity_scenario:
                     shares = {"BASE_ROUTE": 1.0}
-                else:
-                    raise ValueError(
-                        f"No historical route shares found for {country}/{commodity}, "
-                        "but a route transformation is defined for this commodity. "
-                        "A reference-year route mix is required unless the scenario "
-                        "contains an explicit BASE_ROUTE incumbent."
-                    )
             else:
                 # No transformation is requested and the historical source has no
                 # route detail. Treat the commodity as a single incumbent route.
@@ -342,36 +299,13 @@ def _transformation_curve(
 ) -> dict[int, dict[str, float]]:
     techs = transformation["technologies"]
     all_techs = list(techs)
-    if HISTORICAL_TECH not in all_techs:
-        all_techs = [HISTORICAL_TECH] + all_techs
-
-    # Validate explicit anchors.
-    anchors = sorted({int(y) for values in techs.values() for y in (values or {})})
-    for anchor in anchors:
-        values = {}
-        for tech in all_techs:
-            mapping = techs[tech]
-            if str(anchor) in mapping:
-                values[tech] = float(mapping[str(anchor)])
-            elif anchor in mapping:
-                values[tech] = float(mapping[anchor])
-            else:
-                proc_label = transformation.get("process") or transformation.get(
-                    "processes"
-                )
-                raise ValueError(
-                    f"Technology '{tech}' missing share for {transformation['commodity']}/"
-                    f"{transformation['production_route']}/{proc_label} anchor {anchor}."
-                )
-        _validate_shares(values, f"process transformation {anchor}")
-
     curves = {}
     for year in years:
         values = {}
         for tech in all_techs:
             ref = 1.0 if tech == HISTORICAL_TECH else 0.0
             values[tech] = _interp(int(year), reference_year, ref, techs[tech])
-        _validate_shares(values, f"process transformation {year}", tol=1e-5)
+        validate_shares(values, f"Process transformation {year}", tol=1e-5)
         curves[int(year)] = values
     return curves
 
@@ -386,22 +320,8 @@ def _selected_processes(tr: dict) -> list[str]:
         - LOW_ENTHALPY_HEAT
         - PAPER_MACHINE
     """
-    if tr.get("processes") is not None:
-        processes = tr["processes"]
-        if isinstance(processes, str):
-            processes = [processes]
-        processes = [str(p) for p in processes]
-    elif tr.get("process") is not None:
-        processes = [str(tr["process"])]
-    else:
-        raise ValueError(
-            f"Process transformation for {tr.get('commodity')}/"
-            f"{tr.get('production_route')} must define 'process' or 'processes'."
-        )
-
-    if not processes:
-        raise ValueError("Process transformation contains an empty process selector.")
-    return processes
+    processes = tr["processes"] if tr.get("processes") is not None else tr["process"]
+    return [processes] if isinstance(processes, str) else processes
 
 
 def _value_selector(series: pd.Series, selector) -> pd.Series:
@@ -504,13 +424,7 @@ def apply_process_transformations(
             for tech, share in shares.items():
                 if tech == HISTORICAL_TECH or share <= 0:
                     continue
-                definition = processes.get(tech)
-                if not definition:
-                    raise ValueError(f"Undefined process technology '{tech}'.")
-                if "efficiency" not in definition or "carriers" not in definition:
-                    raise ValueError(
-                        f"Replacement process '{tech}' must define efficiency and carriers."
-                    )
+                definition = processes[tech]
                 eff = float(definition["efficiency"])
                 # ``efficiency`` is a generic useful-energy/FEC conversion factor.
                 # For heat pumps it is a COP and can therefore exceed 1.
@@ -519,7 +433,6 @@ def apply_process_transformations(
                     c: float(v["share"] if isinstance(v, dict) else v)
                     for c, v in carrier_defs.items()
                 }
-                _validate_shares(carrier_shares, f"carrier shares of {tech}")
 
                 tech_ued = ued * share
                 # One synthetic UED bookkeeping row.
@@ -628,27 +541,17 @@ def build_new_route_demand(
         ].copy()
         if rp.empty:
             continue
+        units = rp["unit"].astype(str)
+        if (bad := ~units.str.contains("kt", case=False, na=False)).any():
+            raise ValueError(
+                f"New route {route_name} requires mass production in kt/a; got {sorted(units[bad].unique())}."
+            )
         for process_name in route_def["processes"]:
-            process_def = processes.get(process_name)
-            if not process_def:
-                raise ValueError(
-                    f"New route '{route_name}' references undefined process '{process_name}'."
-                )
+            process_def = processes[process_name]
             entries = _intensity_entries(process_def["intensities"])
-            if not entries:
-                raise ValueError(
-                    f"New-route process '{process_name}' must define intensities in MWh/t product."
-                )
             for carrier, intensity, use_type in entries:
                 rows = rp.copy()
                 # production is expected in kt/a: kt * MWh/t = GWh; /1000 = TWh.
-                units = rows["unit"].astype(str)
-                bad = ~units.str.contains("kt", case=False, na=False)
-                if bad.any():
-                    raise ValueError(
-                        f"New route {route_name} requires mass production in kt/a; got units "
-                        f"{sorted(units[bad].unique())}."
-                    )
                 rows["sector"] = None
                 rows["sector_name"] = None
                 rows["activity"] = route_name
@@ -669,7 +572,7 @@ def build_new_route_demand(
         # A new route can inherit selected historical use types (most notably
         # chemical feedstocks) from an incumbent route. This allows process
         # energy to change without silently deleting material/feedstock demand.
-        inherit = route_def["inherit_use_types_from"]
+        inherit = route_def.get("inherit_use_types_from")
         if inherit:
             source_route = str(inherit["production_route"])
             use_types = inherit["use_types"]
@@ -735,16 +638,33 @@ def transform_demand(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Calculate, save, and return demand and route production for a scenario."""
     reference_year = int(reference_year)
-    technologies = load_yaml(technology_path)
+    with open(technology_path, encoding="utf-8") as handle:
+        technology_model = Technologies.model_validate(yaml.safe_load(handle))
+    technologies = technology_model.model_dump()
     processes = technologies["processes"]
     route_definitions = technologies["production_routes"]
-    scenario = load_yaml(scenario_path)
-    transformations = scenario["process_transformations"]
-    route_shares = scenario["route_shares"]
 
     projected = pd.read_parquet(projected_production_path)
     hist_prod = pd.read_parquet(historical_production_path)
     hist_energy = pd.read_parquet(historical_energy_path)
+    historical_routes = (
+        hist_prod.loc[hist_prod["year"].astype(int).eq(reference_year)]
+        .groupby("commodity")["production_route"]
+        .agg(set)
+        .to_dict()
+    )
+    with open(scenario_path, encoding="utf-8") as handle:
+        scenario = Scenario.model_validate(
+            yaml.safe_load(handle),
+            context={
+                "reference_year": reference_year,
+                "commodities": set(projected["commodity"]),
+                "technologies": technology_model,
+                "historical_routes": historical_routes,
+            },
+        ).model_dump()
+    transformations = scenario["process_transformations"]
+    route_shares = scenario["route_shares"]
 
     route_production = build_route_production(
         projected, hist_prod, reference_year, route_shares

@@ -4,9 +4,12 @@ channels:
 - bioconda
 - nodefaults
 dependencies:
+- gregor >=0.1,<0.2
+- rioxarray >=0.19
+- rasterio >=1.4
 - curl >=8.9.1
 - python >=3.12
-- pandas >=2.2
+- pandas >=2.2,<3
 - pyarrow >=19
 - numpy >=2.0
 - openpyxl >=3.1

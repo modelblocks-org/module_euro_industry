@@ -3,7 +3,7 @@ rule build_industrial_distribution_keys:
         regions=rules.prepare_shapes.output.shapes,
         hotmaps="<resources>/automatic/hotmaps.csv",
         population=population_input,
-        user_key=user_key_input,
+        distribution_raster=distribution_raster_input,
     output:
         distribution_keys="<industrial_distribution_keys>",
     log:
@@ -12,28 +12,6 @@ rule build_industrial_distribution_keys:
         "../envs/module.yaml"
     params:
         fallback_options=config["spatial_disaggregation"]["fallback_options"],
-        population_region_column=config["spatial_disaggregation"]["population"][
-            "region_column"
-        ],
-        population_country_column=config["spatial_disaggregation"]["population"][
-            "country_column"
-        ],
-        population_weight_column=config["spatial_disaggregation"]["population"][
-            "weight_column"
-        ],
-        population_source_name=config["spatial_disaggregation"]["population"][
-            "source_name"
-        ],
-        user_key_region_column=config["spatial_disaggregation"]["user_key"][
-            "region_column"
-        ],
-        user_key_country_column=config["spatial_disaggregation"]["user_key"][
-            "country_column"
-        ],
-        user_key_weight_column=config["spatial_disaggregation"]["user_key"][
-            "weight_column"
-        ],
-        user_key_source_name=config["spatial_disaggregation"]["user_key"]["source_name"],
     script:
         "../scripts/build_spatial_distribution_keys.py"
 
