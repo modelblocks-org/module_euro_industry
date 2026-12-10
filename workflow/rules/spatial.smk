@@ -1,9 +1,25 @@
+rule clip_distribution_raster:
+    input:
+        raster="<distribution_raster>",
+        like_vector=rules.prepare_shapes.output.shapes,
+    output:
+        path=temp("<resources>/automatic/shapes/{shapes}/distribution_raster.tif"),
+    log:
+        "<logs>/{shapes}/spatial/clip_distribution_raster.log",
+    wrapper:
+        "v9.16.0/geo/rasterio/clip"
+
+
 rule build_industrial_distribution_keys:
     input:
         regions=rules.prepare_shapes.output.shapes,
         hotmaps="<resources>/automatic/hotmaps.csv",
-        population=population_input,
-        distribution_raster=distribution_raster_input,
+        distribution_raster=(
+            rules.clip_distribution_raster.output.path
+            if "distribution_raster"
+            in config["spatial_disaggregation"]["fallback_options"]
+            else []
+        ),
     output:
         distribution_keys="<industrial_distribution_keys>",
     log:

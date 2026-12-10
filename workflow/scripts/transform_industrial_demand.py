@@ -42,9 +42,8 @@ def historical_route_shares(
 ) -> dict[tuple[str, str], dict[str, float]]:
     """Calculate reference-year route shares for each country and commodity."""
     data = historical_production.loc[
-        historical_production["year"].astype(int).eq(reference_year)
+        historical_production["year"].eq(reference_year)
     ].copy()
-    data["production"] = pd.to_numeric(data["production"], errors="raise")
     grouped = data.groupby(
         ["country", "commodity", "production_route"], as_index=False
     )["production"].sum()
@@ -154,7 +153,7 @@ def build_route_production(
     for (country, commodity), group in projected_production.groupby(
         ["country", "commodity"]
     ):
-        years = sorted(group["year"].astype(int).unique())
+        years = sorted(group["year"].unique())
         shares = hist_shares.get((country, commodity), {})
         has_route_scenario = bool(scenario_route_shares.get(commodity))
 
@@ -164,9 +163,7 @@ def build_route_production(
         # production projection is relative to the historical baseline, a zero
         # reference value remains zero in all projected years unless the
         # projection framework is explicitly extended to allow absolute entries.
-        production_values = pd.to_numeric(group["production"], errors="coerce").fillna(
-            0.0
-        )
+        production_values = group["production"].fillna(0.0)
         if production_values.abs().max() <= 1e-12:
             continue
 
@@ -253,13 +250,12 @@ def historical_route_intensities(
     keys = ["country", "commodity", "production_route"]
 
     energy = historical_energy.loc[
-        historical_energy["year"].astype(int).eq(reference_year)
+        historical_energy["year"].eq(reference_year)
     ].copy()
     production = historical_production.loc[
-        historical_production["year"].astype(int).eq(reference_year)
+        historical_production["year"].eq(reference_year)
     ].copy()
 
-    production["production"] = pd.to_numeric(production["production"], errors="coerce")
     route_prod = (
         production.groupby(keys, as_index=False, dropna=False)["production"]
         .sum()
@@ -287,7 +283,6 @@ def historical_route_intensities(
     # modelled historical production route is carried into future intensities.
     energy = energy.merge(route_prod, on=keys, how="inner", validate="many_to_one")
 
-    energy["demand"] = pd.to_numeric(energy["demand"], errors="raise")
     energy["intensity_per_production_unit"] = (
         energy["demand"] / energy["reference_route_production"]
     )
@@ -375,7 +370,7 @@ def apply_process_transformations(
             )
             continue
 
-        years = sorted(selected["year"].astype(int).unique())
+        years = sorted(selected["year"].unique())
         curves = _transformation_curve(tr, years, reference_year)
         generated = []
 
@@ -648,7 +643,7 @@ def transform_demand(
     hist_prod = pd.read_parquet(historical_production_path)
     hist_energy = pd.read_parquet(historical_energy_path)
     historical_routes = (
-        hist_prod.loc[hist_prod["year"].astype(int).eq(reference_year)]
+        hist_prod.loc[hist_prod["year"].eq(reference_year)]
         .groupby("commodity")["production_route"]
         .agg(set)
         .to_dict()

@@ -23,7 +23,7 @@ snakemake-minimal = ">=9.19.0"
 pytz = ">=2026.1.post1"
 
 [feature.module.dependencies]
-gregor = ">=0.1,<0.2"
+gregor = ">=0.1"
 rioxarray = ">=0.19"
 rasterio = ">=1.4"
 curl = ">=8.9.1"

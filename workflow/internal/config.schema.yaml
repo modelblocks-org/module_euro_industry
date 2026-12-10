@@ -149,7 +149,6 @@ properties:
     required:
     - years
     - fallback_options
-    - population
     properties:
       years:
         description: Years to regionalize. null retains all available years.
@@ -171,40 +170,13 @@ properties:
           oneOf:
           - const: generic_industry
             description: Use all Hotmaps industrial sites in the same country.
-          - const: population
-            description: Use GHSL 1 km population aggregated to the supplied shapes, when enabled.
           - const: distribution_raster
-            description: Use your own raster aggregated to the supplied shapes, when enabled.
+            description: Including this option requires a GeoTIFF via the distribution_raster pathvar,
+              aggregated to the supplied shapes.
           - const: uniform
             description: Give every region in the country an equal share.
         uniqueItems: true
         minItems: 1
-      population:
-        description: GHSL GHS-WUP-POP R2025A 1 km population aggregated to user shapes.
-        type: object
-        additionalProperties: false
-        required: [enabled, year]
-        properties:
-          enabled:
-            description: Allow the population fallback.
-            type: boolean
-          year:
-            description: Population epoch used for all model years, including future projections.
-            type: integer
-            minimum: 1975
-            maximum: 2100
-            multipleOf: 5
-      distribution_raster:
-        description: Optional distribution GeoTIFF supplied through the distribution_raster pathvar.
-        type: object
-        additionalProperties: false
-        default:
-          enabled: false
-        required: [enabled]
-        properties:
-          enabled:
-            description: Allow the distribution raster fallback.
-            type: boolean
   visualization:
     description: Selection of energy layers, charts, and spatial maps.
     type: object

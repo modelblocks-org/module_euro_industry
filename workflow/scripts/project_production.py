@@ -36,7 +36,7 @@ def load_projection_overrides(path, reference_year, known_pairs=None):
     table = ProjectionOverridesSchema.validate_for_year(
         table, reference_year, known_pairs
     )
-    return table[columns].astype({"year": int})
+    return table[columns]
 
 
 def _interpolate_curve(
@@ -57,12 +57,12 @@ def _interpolate_curve(
     }
 
     for year, value in (commodity_anchors or {}).items():
-        anchors[int(year)] = float(value)
-        source_at_anchor[int(year)] = "commodity"
+        anchors[year] = value
+        source_at_anchor[year] = "commodity"
 
     for row in override_anchors.itertuples(index=False):
-        anchors[int(row.year)] = float(row.value)
-        source_at_anchor[int(row.year)] = "csv"
+        anchors[row.year] = row.value
+        source_at_anchor[row.year] = "csv"
 
     anchors = dict(sorted(anchors.items()))
     years = np.arange(reference_year, max(anchors) + 1, dtype=int)
@@ -102,19 +102,11 @@ def project_production(
     """Validate scenario inputs and project historical commodity production."""
     reference_year = int(reference_year)
     reference = pd.read_parquet(reference_path)
-    required = {"country", "commodity", "year", "production", "unit"}
-    if missing := required - set(reference.columns):
-        raise ValueError(
-            f"Historical production is missing required columns: {sorted(missing)}"
-        )
-    reference = reference.loc[reference["year"].astype(int).eq(reference_year)].copy()
+    reference = reference.loc[reference["year"].eq(reference_year)].copy()
     if reference.empty:
         raise ValueError(
             f"No aggregated historical production rows found for reference year {reference_year}."
         )
-    for column in ("country", "commodity"):
-        reference[column] = reference[column].astype(str).str.strip()
-    reference["production"] = pd.to_numeric(reference["production"], errors="raise")
     with open(scenario_path, encoding="utf-8") as handle:
         scenario = Scenario.model_validate(
             yaml.safe_load(handle),
@@ -136,8 +128,8 @@ def project_production(
     metadata_cols = [c for c in reference.columns if c not in {"year", "production"}]
 
     for row in reference.itertuples(index=False):
-        country = str(row.country)
-        commodity = str(row.commodity)
+        country = row.country
+        commodity = row.commodity
 
         group_overrides = overrides.loc[
             (overrides["country"] == country) & (overrides["commodity"] == commodity)

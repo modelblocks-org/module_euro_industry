@@ -15,9 +15,7 @@ def read_regions(path: str, reference_year: int) -> gpd.GeoDataFrame:
     regions = regions.loc[regions["shape_class"].eq("land")].copy()
 
     regions = regions.rename(columns={"shape_id": "region"}).copy()
-    regions["region"] = regions["region"].astype(str)
-
-    countries = regions["country_id"].astype(str).str.upper()
+    countries = regions["country_id"]
     unique_countries = countries.unique().tolist()
     converter = coco.CountryConverter()
     country_codes = {

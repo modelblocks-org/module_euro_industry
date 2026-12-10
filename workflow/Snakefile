@@ -39,7 +39,6 @@ with open(workflow.source_path("internal/settings.yaml"), "r", encoding="utf-8")
 
 
 # Add all your includes here.
-include: "rules/_utils.smk"
 include: "rules/automatic.smk"
 include: "rules/prepare.smk"
 include: "rules/projections.smk"

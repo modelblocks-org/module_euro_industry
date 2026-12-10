@@ -20,7 +20,6 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from rasterio.errors import RasterioIOError
 from shapely.geometry import MultiPolygon, Polygon
 
 HISTORICAL_TECH = "HISTORICAL"
@@ -274,8 +273,7 @@ class ProjectionOverridesSchema(pa.DataFrameModel):
 
     country: Series[str] = pa.Field(str_length={"min_value": 1})
     commodity: Series[str] = pa.Field(str_length={"min_value": 1})
-    # Validate before casting to int, which would silently truncate fractions.
-    year: Series[float]
+    year: Series[int] = pa.Field(ge=0)
     value: Series[float] = pa.Field(ge=0)
 
     class Config:
@@ -283,16 +281,6 @@ class ProjectionOverridesSchema(pa.DataFrameModel):
 
         coerce = True
         unique = ["country", "commodity", "year"]
-
-    @pa.check("value")
-    def finite_values(cls, values):
-        """Require finite projection factors."""
-        return np.isfinite(values)
-
-    @pa.check("year")
-    def integer_years(cls, values):
-        """Require integer years."""
-        return values.mod(1).eq(0)
 
     @classmethod
     def validate_for_year(cls, table, reference_year, known_pairs=None):
@@ -366,55 +354,16 @@ class ShapesSchema(pa.DataFrameModel):
 
 
 def validate_distribution_raster(path: str, regions: gpd.GeoDataFrame) -> None:
-    """Require coverage and finite, nonnegative first-band weights, except NoData."""
-    try:
-        source = rasterio.open(path)
-    except RasterioIOError as exc:
-        raise ValueError(f"Distribution raster {path}: cannot open raster.") from exc
-
-    with source:
-        if source.crs is None:
-            raise ValueError(f"Distribution raster {path}: a defined CRS is required.")
-        if source.count < 1:
+    """Require the raster footprint to cover every region."""
+    with rasterio.open(path) as src:
+        t, w, h = src.transform, src.width, src.height
+        # Map corners (col, row) to CRS coordinates via the affine transform.
+        # This gives the true footprint, even for rotated/sheared rasters.
+        footprint = Polygon([t @ c for c in ((0, 0), (w, 0), (w, h), (0, h))])
+        footprint = footprint.buffer(1e-7 * max(src.res))  # reprojection roundoff
+        outside = ~regions.to_crs(src.crs).covered_by(footprint)
+        if outside.any():
             raise ValueError(
-                f"Distribution raster {path}: at least one band is required."
+                f"{path}: raster does not cover regions "
+                f"{regions.loc[outside, 'region'].tolist()}."
             )
-        projected = regions.to_crs(source.crs)
-        footprint = Polygon(
-            [
-                source.transform @ corner
-                for corner in (
-                    (0, 0),
-                    (source.width, 0),
-                    (source.width, source.height),
-                    (0, source.height),
-                )
-            ]
-        )
-        # Allow sub-pixel roundoff when boundary coordinates are reprojected.
-        pixel_size = max(
-            np.hypot(source.transform.a, source.transform.d),
-            np.hypot(source.transform.b, source.transform.e),
-        )
-        footprint = footprint.buffer(pixel_size * 1e-7)
-        uncovered = projected.loc[
-            ~projected.geometry.map(footprint.covers), "region"
-        ].tolist()
-        if uncovered:
-            raise ValueError(
-                f"Distribution raster {path}: footprint must fully cover all regions; "
-                f"incomplete coverage for {uncovered}."
-            )
-        # Read native blocks to avoid loading a potentially large raster at once.
-        for _, window in source.block_windows(1):
-            values = source.read(1, window=window, masked=True).compressed()
-            if np.iscomplexobj(values) or not np.isfinite(values).all():
-                raise ValueError(
-                    f"Distribution raster {path}: first-band values must be finite real numbers "
-                    "outside declared NoData cells."
-                )
-            if (values < 0).any():
-                raise ValueError(
-                    f"Distribution raster {path}: first-band values must be nonnegative "
-                    "outside declared NoData cells."
-                )

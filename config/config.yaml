@@ -39,16 +39,8 @@ spatial_disaggregation:
 
   fallback_options:
     - generic_industry
-    - population
     - distribution_raster
     - uniform
-
-  population:
-    enabled: true
-    year: 2025
-
-  distribution_raster:
-    enabled: false
 
 visualization:
   energy_layer: FEC

@@ -57,15 +57,13 @@ def normalized_region_key(
     if facilities.empty:
         return pd.Series(0.0, index=region_index, dtype=float)
 
-    weights = pd.to_numeric(facilities["site_weight"], errors="coerce").copy()
+    weights = facilities["site_weight"].copy()
     positive = weights[weights > 0]
     if positive.empty:
         weights = pd.Series(1.0, index=facilities.index)
     else:
         fill = float(positive.quantile(0.20))
         weights = weights.fillna(fill).clip(lower=0.0)
-        if weights.sum() <= 0:
-            weights = pd.Series(1.0, index=facilities.index)
 
     shares = weights / weights.sum()
     by_region = shares.groupby(facilities["region"]).sum()
@@ -75,23 +73,10 @@ def normalized_region_key(
 def read_raster_weights(path: str, regions: gpd.GeoDataFrame) -> pd.DataFrame:
     """Sum first-band raster values with Gregor's pixel-centre assignment per region."""
     validate_distribution_raster(path, regions)
-    weights = []
     with rioxarray.open_rasterio(path, masked=True) as raster:
-        projected = regions.to_crs(raster.rio.crs)
-        for index in range(len(projected)):
-            region = projected.iloc[[index]]
-            window = (
-                raster.rio.clip_box(
-                    *region.total_bounds, allow_one_dimensional_raster=True
-                )
-                .isel(band=0)
-                .fillna(0)
-            )
-            weights.append(
-                aggregate_raster_to_polygon(window, region, stats="sum")["sum"]
-                .fillna(0)
-                .iloc[0]
-            )
+        weights = aggregate_raster_to_polygon(
+            raster.isel(band=0).fillna(0), regions, stats="sum"
+        )["sum"].fillna(0)
     return regions[["region", "country"]].assign(weight=weights)
 
 
@@ -113,7 +98,7 @@ def generic_key_for_country(
         .sum()
         .reindex(region_index, fill_value=0.0)
     )
-    weights = pd.to_numeric(weights, errors="coerce").fillna(0.0).clip(lower=0.0)
+    weights = weights.fillna(0.0).clip(lower=0.0)
     if weights.sum() <= 0:
         return None
     return weights / weights.sum()
@@ -124,7 +109,6 @@ def choose_fallback(
     country: str,
     region_index: pd.Index,
     country_sites: pd.DataFrame,
-    population: pd.DataFrame | None,
     distribution_raster: pd.DataFrame | None,
 ) -> tuple[pd.Series, str, int]:
     """Evaluate configured fallback options in order and return the first available key."""
@@ -132,12 +116,7 @@ def choose_fallback(
         if option == "generic_industry":
             key = normalized_region_key(country_sites, region_index)
             if float(key.sum()) > 0:
-                return key / key.sum(), "generic_industry", int(len(country_sites))
-
-        elif option == "population":
-            key = generic_key_for_country(population, country, region_index)
-            if key is not None:
-                return key, "population", 0
+                return key / key.sum(), "generic_industry", len(country_sites)
 
         elif option == "distribution_raster":
             key = generic_key_for_country(distribution_raster, country, region_index)
@@ -162,7 +141,6 @@ def build_keys(
     hotmaps: gpd.GeoDataFrame,
     categories: list[str],
     fallback_options: list[str],
-    population: pd.DataFrame | None = None,
     distribution_raster: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Construct normalized allocation keys for each country and category."""
@@ -180,14 +158,13 @@ def build_keys(
             if float(exact_key.sum()) > 0:
                 key = exact_key / exact_key.sum()
                 source = "hotmaps_subsector"
-                n_sites = int(len(facilities))
+                n_sites = len(facilities)
             else:
                 key, source, n_sites = choose_fallback(
                     fallback_options=fallback_options,
                     country=country,
                     region_index=region_index,
                     country_sites=country_sites,
-                    population=population,
                     distribution_raster=distribution_raster,
                 )
 
@@ -218,10 +195,6 @@ def main() -> None:
     hotmaps = read_hotmaps(snakemake.input.hotmaps)
     hotmaps = assign_sites_to_regions(hotmaps, regions)
 
-    population = None
-    if snakemake.input.get("population"):
-        population = read_raster_weights(snakemake.input.population, regions)
-
     distribution_raster = None
     if snakemake.input.get("distribution_raster"):
         distribution_raster = read_raster_weights(
@@ -246,7 +219,6 @@ def main() -> None:
         hotmaps=hotmaps,
         categories=categories,
         fallback_options=fallback_options,
-        population=population,
         distribution_raster=distribution_raster,
     )
 

@@ -196,32 +196,3 @@ rule unzip_jrc_idees:
         "Extract JRC-IDEES."
     script:
         "../scripts/unzip.py"
-
-
-rule download_ghsl_population:
-    output:
-        population=temp("<resources>/automatic/ghsl/population_{year}.zip"),
-    log:
-        "<logs>/automatic/download_ghsl_population_{year}.log",
-    conda:
-        "../envs/module.yaml"
-    params:
-        curl_args=CURL_ARGS,
-        url=lambda wildcards: internal["resources"]["automatic"][
-            "ghsl_population"
-        ].format(year=wildcards.year),
-    shell:
-        "curl {params.curl_args} --output {output.population:q} {params.url:q} 2> {log:q}"
-
-
-rule unpack_ghsl_population:
-    input:
-        "<resources>/automatic/ghsl/population_{year}.zip",
-    output:
-        population="<resources>/automatic/ghsl/population_{year}.tif",
-    log:
-        "<logs>/automatic/unpack_ghsl_population_{year}.log",
-    params:
-        internal_paths=lambda wildcards: f"GHS_WUP_POP_E{wildcards.year}_GLOBE_R2025A_54009_1000_V1_0.tif",
-    wrapper:
-        "v9.19.4/utils/libarchive/extract"
