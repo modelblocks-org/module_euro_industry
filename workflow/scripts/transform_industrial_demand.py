@@ -249,9 +249,7 @@ def historical_route_intensities(
     """
     keys = ["country", "commodity", "production_route"]
 
-    energy = historical_energy.loc[
-        historical_energy["year"].eq(reference_year)
-    ].copy()
+    energy = historical_energy.loc[historical_energy["year"].eq(reference_year)].copy()
     production = historical_production.loc[
         historical_production["year"].eq(reference_year)
     ].copy()
