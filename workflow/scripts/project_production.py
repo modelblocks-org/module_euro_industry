@@ -21,132 +21,22 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import yaml
-
-REQUIRED_REFERENCE_COLUMNS = {"country", "commodity", "year", "production", "unit"}
-REQUIRED_OVERRIDE_COLUMNS = {"country", "commodity", "year", "value"}
+from _schemas import ProjectionOverridesSchema, Scenario
 
 
-def load_config(path: str | Path) -> dict:
-    with open(path, encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
-
-
-def _validate_anchor(year, value, reference_year: int, label: str) -> tuple[int, float]:
-    year = int(year)
-    value = float(value)
-
-    if year <= reference_year:
-        raise ValueError(
-            f"{label} projection year {year} must be later than reference year {reference_year}."
-        )
-    if not np.isfinite(value) or value < 0:
-        raise ValueError(
-            f"{label} projection factor for {year} must be a finite non-negative number."
-        )
-    return year, value
-
-
-def _normalise_generic(generic: dict, reference_year: int) -> dict[int, float]:
-    if not generic:
-        raise ValueError(
-            "production_projection.generic must contain at least one future anchor year."
-        )
-
-    anchors = {reference_year: 1.0}
-    for year, value in generic.items():
-        year, value = _validate_anchor(year, value, reference_year, "Generic")
-        anchors[year] = value
-
-    return dict(sorted(anchors.items()))
-
-
-def _normalise_commodity_curves(
-    commodities: dict | None, reference_year: int
-) -> dict[str, dict[int, float]]:
-    """Validate commodity-specific YAML projection anchors.
-
-    Expected structure::
-
-        commodities:
-          STEEL:
-            2030: 0.9
-            2050: 0.5
-          HVC:
-            2050: 0.5
-
-    The reference-year factor is not specified here; it is always 1.0 and comes
-    from the historical baseline.
-    """
-    if not commodities:
-        return {}
-    if not isinstance(commodities, dict):
-        raise ValueError("production_projection.commodities must be a mapping.")
-
-    result: dict[str, dict[int, float]] = {}
-
-    for commodity, curve in commodities.items():
-        commodity = str(commodity).strip()
-        if not commodity:
-            raise ValueError(
-                "Commodity names in production_projection.commodities cannot be empty."
-            )
-        if not isinstance(curve, dict) or not curve:
-            raise ValueError(
-                f"Commodity projection for {commodity} must contain at least one year/value anchor."
-            )
-
-        anchors: dict[int, float] = {}
-        for year, value in curve.items():
-            year, value = _validate_anchor(
-                year, value, reference_year, f"Commodity {commodity}"
-            )
-            anchors[year] = value
-
-        result[commodity] = dict(sorted(anchors.items()))
-
-    return result
-
-
-def load_overrides(path: str | Path | None, reference_year: int) -> pd.DataFrame:
+def load_projection_overrides(path, reference_year, known_pairs=None):
+    """Read optional country/commodity projection anchors."""
     columns = ["country", "commodity", "year", "value"]
     if path in (None, "", "null"):
         return pd.DataFrame(columns=columns)
-
-    path = Path(path)
-    if not path.exists():
-        raise FileNotFoundError(f"Production-projection override CSV not found: {path}")
-
-    df = pd.read_csv(path)
-    missing = REQUIRED_OVERRIDE_COLUMNS - set(df.columns)
-    if missing:
-        raise ValueError(
-            f"Projection override CSV is missing required columns: {sorted(missing)}. "
-            "Expected country, commodity, year, value."
-        )
-
-    df = df[columns].copy()
-    df["country"] = df["country"].astype("string").str.strip()
-    df["commodity"] = df["commodity"].astype("string").str.strip()
-    df["year"] = pd.to_numeric(df["year"], errors="raise").astype(int)
-    df["value"] = pd.to_numeric(df["value"], errors="raise").astype(float)
-
-    if (df["year"] <= reference_year).any():
-        bad = sorted(df.loc[df["year"] <= reference_year, "year"].unique().tolist())
-        raise ValueError(
-            f"CSV projection years must be later than reference year {reference_year}; found {bad}."
-        )
-    if (~np.isfinite(df["value"]) | (df["value"] < 0)).any():
-        raise ValueError("CSV projection factors must be finite non-negative numbers.")
-
-    duplicated = df.duplicated(["country", "commodity", "year"], keep=False)
-    if duplicated.any():
-        duplicates = df.loc[duplicated, ["country", "commodity", "year"]]
-        raise ValueError(
-            "Projection override CSV contains duplicate country/commodity/year anchors:\n"
-            + duplicates.to_string(index=False)
-        )
-
-    return df
+    table = pd.read_csv(path, dtype=dict.fromkeys(columns, "string"))
+    for column in ("country", "commodity"):
+        if column in table:
+            table[column] = table[column].str.strip()
+    table = ProjectionOverridesSchema.validate_for_year(
+        table, reference_year, known_pairs
+    )
+    return table[columns]
 
 
 def _interpolate_curve(
@@ -167,12 +57,12 @@ def _interpolate_curve(
     }
 
     for year, value in (commodity_anchors or {}).items():
-        anchors[int(year)] = float(value)
-        source_at_anchor[int(year)] = "commodity"
+        anchors[year] = value
+        source_at_anchor[year] = "commodity"
 
     for row in override_anchors.itertuples(index=False):
-        anchors[int(row.year)] = float(row.value)
-        source_at_anchor[int(row.year)] = "csv"
+        anchors[row.year] = row.value
+        source_at_anchor[row.year] = "csv"
 
     anchors = dict(sorted(anchors.items()))
     years = np.arange(reference_year, max(anchors) + 1, dtype=int)
@@ -209,60 +99,37 @@ def project_production(
     scenario_path: str | Path,
     output_path: str | Path,
 ) -> pd.DataFrame:
-    scenario = load_config(scenario_path)
-    projection_cfg = scenario["production_projection"]
+    """Validate scenario inputs and project historical commodity production."""
     reference_year = int(reference_year)
-
     reference = pd.read_parquet(reference_path)
-    missing = REQUIRED_REFERENCE_COLUMNS - set(reference.columns)
-    if missing:
-        raise ValueError(
-            f"Historical aggregated production is missing required columns: {sorted(missing)}"
-        )
-
-    reference = reference.loc[reference["year"].astype(int) == reference_year].copy()
+    reference = reference.loc[reference["year"].eq(reference_year)].copy()
     if reference.empty:
         raise ValueError(
             f"No aggregated historical production rows found for reference year {reference_year}."
         )
-
-    reference["country"] = reference["country"].astype(str).str.strip()
-    reference["commodity"] = reference["commodity"].astype(str).str.strip()
-    reference["production"] = pd.to_numeric(
-        reference["production"], errors="raise"
-    ).astype(float)
-
-    generic = _normalise_generic(projection_cfg["generic"], reference_year)
-    commodity_curves = _normalise_commodity_curves(
-        projection_cfg.get("commodities"), reference_year
-    )
-    overrides = load_overrides(projection_cfg["file"], reference_year)
-
-    known_commodities = set(reference["commodity"])
-    unknown_commodities = sorted(set(commodity_curves) - known_commodities)
-    if unknown_commodities:
-        raise ValueError(
-            "production_projection.commodities contains commodities not present in "
-            f"historical aggregated production: {', '.join(unknown_commodities)}"
+    with open(scenario_path, encoding="utf-8") as handle:
+        scenario = Scenario.model_validate(
+            yaml.safe_load(handle),
+            context={
+                "reference_year": reference_year,
+                "commodities": set(reference["commodity"]),
+            },
         )
-
-    known_pairs = set(zip(reference["country"], reference["commodity"]))
-    if not overrides.empty:
-        override_pairs = set(zip(overrides["country"], overrides["commodity"]))
-        unknown = sorted(override_pairs - known_pairs)
-        if unknown:
-            formatted = ", ".join(f"{c}/{p}" for c, p in unknown)
-            raise ValueError(
-                "Projection override CSV contains country/commodity combinations not present "
-                f"in historical aggregated production: {formatted}"
-            )
+    projection_cfg = scenario.production_projection
+    generic = {reference_year: 1.0, **projection_cfg.generic}
+    commodity_curves = projection_cfg.commodities
+    overrides = load_projection_overrides(
+        projection_cfg.file,
+        reference_year,
+        known_pairs=set(zip(reference["country"], reference["commodity"])),
+    )
 
     frames = []
     metadata_cols = [c for c in reference.columns if c not in {"year", "production"}]
 
     for row in reference.itertuples(index=False):
-        country = str(row.country)
-        commodity = str(row.commodity)
+        country = row.country
+        commodity = row.commodity
 
         group_overrides = overrides.loc[
             (overrides["country"] == country) & (overrides["commodity"] == commodity)
@@ -312,6 +179,7 @@ def project_production(
 
 
 def main() -> None:
+    """Run production projection with the Snakemake job inputs."""
     project_production(
         snakemake.input.reference_production,
         snakemake.params.reference_year,

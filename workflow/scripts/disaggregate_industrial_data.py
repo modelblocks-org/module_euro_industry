@@ -6,9 +6,6 @@ from _utils import spatial_category
 
 
 def attach_category(df: pd.DataFrame) -> pd.DataFrame:
-    if "commodity" not in df.columns:
-        raise ValueError("Input must contain a 'commodity' column.")
-
     df = df.copy()
 
     # route_production.parquet may not carry the historical JRC sector code.
@@ -59,13 +56,9 @@ def _restrict_to_spatial_scope(
     Those countries are outside the spatial scope and are therefore omitted
     rather than assigned invented regions.
     """
-    spatial_countries = set(
-        distribution_keys["country"].dropna().astype(str).str.upper().unique()
-    )
+    spatial_countries = set(distribution_keys["country"].unique())
 
     out = df.copy()
-    out["country"] = out["country"].astype(str).str.upper()
-
     out = out.loc[out["country"].isin(spatial_countries)].copy()
 
     return out
@@ -77,7 +70,6 @@ def _filter_years(df: pd.DataFrame, years: list[int] | None) -> pd.DataFrame:
         return df
 
     out = df.copy()
-    out["year"] = pd.to_numeric(out["year"], errors="coerce")
     requested = {int(y) for y in years}
 
     out = out.loc[out["year"].isin(sorted(requested))].copy()
@@ -98,7 +90,6 @@ def disaggregate(
         distribution_keys[["country", "region", "spatial_category", "key", "source"]],
         on=["country", "spatial_category"],
         how="left",
-        validate="many_to_many",
     )
 
     # At this point every remaining country is represented in the GeoParquet.
@@ -113,9 +104,7 @@ def disaggregate(
             + missing.to_string(index=False)
         )
 
-    merged[value_column] = (
-        pd.to_numeric(merged[value_column], errors="coerce") * merged["key"]
-    )
+    merged[value_column] = merged[value_column] * merged["key"]
     merged = merged.rename(
         columns={"key": "spatial_share", "source": "spatial_key_source"}
     )

@@ -149,8 +149,6 @@ properties:
     required:
     - years
     - fallback_options
-    - population
-    - user_key
     properties:
       years:
         description: Years to regionalize. null retains all available years.
@@ -172,20 +170,13 @@ properties:
           oneOf:
           - const: generic_industry
             description: Use all Hotmaps industrial sites in the same country.
-          - const: population
-            description: Use regional population weights from the supplied CSV, when enabled.
-          - const: user_key
-            description: Use your own regional weights from the supplied CSV, when enabled.
+          - const: distribution_raster
+            description: Including this option requires a GeoTIFF via the distribution_raster pathvar,
+              aggregated to the supplied shapes.
           - const: uniform
             description: Give every region in the country an equal share.
         uniqueItems: true
         minItems: 1
-      population:
-        description: Optional population weights supplied through the population pathvar.
-        $ref: '#/$defs/regional_key'
-      user_key:
-        description: Optional custom regional weights supplied through the user_key pathvar.
-        $ref: '#/$defs/regional_key'
   visualization:
     description: Selection of energy layers, charts, and spatial maps.
     type: object
@@ -217,35 +208,3 @@ properties:
           - production_map
           - energy_by_commodity_map
         uniqueItems: true
-$defs:
-  regional_key:
-    description: Column mapping for a regional-weight CSV; weights are renormalized over regions present
-      in the shapes.
-    type: object
-    additionalProperties: false
-    required:
-    - enabled
-    - region_column
-    - country_column
-    - weight_column
-    - source_name
-    properties:
-      enabled:
-        description: Whether to load and use the CSV supplied through the corresponding pathvar.
-        type: boolean
-      region_column:
-        description: CSV column containing region identifiers matching the shapes.
-        type: string
-        minLength: 1
-      country_column:
-        description: CSV column containing country identifiers.
-        type: string
-        minLength: 1
-      weight_column:
-        description: CSV column containing nonnegative regional weights; weights need not sum to one.
-        type: string
-        minLength: 1
-      source_name:
-        description: Source label recorded for this allocation key in the output.
-        type: string
-        minLength: 1

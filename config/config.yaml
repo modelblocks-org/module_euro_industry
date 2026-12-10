@@ -39,23 +39,8 @@ spatial_disaggregation:
 
   fallback_options:
     - generic_industry
-    - population
-    - user_key
+    - distribution_raster
     - uniform
-
-  population:
-    enabled: false
-    region_column: name
-    country_column: ct
-    weight_column: fraction
-    source_name: population
-
-  user_key:
-    enabled: false
-    region_column: region
-    country_column: country
-    weight_column: share
-    source_name: user_key
 
 visualization:
   energy_layer: FEC
